@@ -1,0 +1,45 @@
+name: Build SSH passthrough deployment
+on:
+  push:
+    branches: [build/ssh-passthrough-linux-f9080cf]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: f9080cf9f80a0e3ead227d54b66bc370a67e5bbf
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: stable
+          targets: x86_64-unknown-linux-musl
+      - name: Install musl compiler
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build current feature commit
+        run: cargo build --release --locked --target x86_64-unknown-linux-musl
+      - name: Verify and package
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary=target/x86_64-unknown-linux-musl/release/mcp-warden
+          "$binary" --version
+          "$binary" preset add --help | grep -- --command-filter
+          file "$binary"
+          file "$binary" | grep -Eq 'statically linked|static-pie linked'
+          mkdir -p deploy-artifact
+          cp "$binary" deploy-artifact/mcp-warden
+          printf '%s\n' f9080cf9f80a0e3ead227d54b66bc370a67e5bbf > deploy-artifact/SOURCE_COMMIT
+          (cd deploy-artifact && sha256sum mcp-warden > SHA256SUMS)
+          tar -czf mcp-warden-linux-x86_64-f9080cf.tar.gz -C deploy-artifact .
+          sha256sum mcp-warden-linux-x86_64-f9080cf.tar.gz > mcp-warden-linux-x86_64-f9080cf.tar.gz.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mcp-warden-linux-x86_64-f9080cf
+          path: |
+            mcp-warden-linux-x86_64-f9080cf.tar.gz
+            mcp-warden-linux-x86_64-f9080cf.tar.gz.sha256
+          retention-days: 7
