@@ -41,6 +41,12 @@ pub async fn run(
 
     println!("mcp-warden v{}", env!("CARGO_PKG_VERSION"));
     println!("config dir: {}", config_dir.display());
+    #[cfg(target_os = "linux")]
+    match mcp_warden_core::stamp::persistent_preset_approvals() {
+        Ok(true) => println!("preset approvals: persistent (Ed25519)"),
+        Ok(false) => println!("preset approvals: system keychain"),
+        Err(e) => println!("preset approvals: unavailable ({e})"),
+    }
     println!(
         "config:     {} ({})",
         cfg_path.display(),

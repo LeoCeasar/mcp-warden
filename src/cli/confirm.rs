@@ -1,5 +1,5 @@
 //! Confirmations a human gives through the approval transport and that are
-//! kept as stamps in the keychain (`mcp_warden_core::stamp`): an `auto`
+//! kept as signed stamps (`mcp_warden_core::stamp`): an `auto`
 //! preset is honoured only in the form a human confirmed, and a wrapped
 //! server gets its keys only as the command a human confirmed. A
 //! confirmation holds in the config dir it was made in (`stamp::Scope`):
@@ -274,7 +274,9 @@ pub async fn confirm_cmd(
             }
         }
     }
-    eprintln!("Restart the MCP server for it to take effect.");
+    eprintln!(
+        "Running MCP servers pick up confirmations on the next call. Restart to load config changes."
+    );
     Ok(())
 }
 

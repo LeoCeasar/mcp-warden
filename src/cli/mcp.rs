@@ -10,10 +10,10 @@ use crate::mcp::server::WardenServer;
 use is_terminal::IsTerminal;
 use mcp_warden_core::approval::ApprovalTransport;
 use mcp_warden_core::audit::{AuditSink, sqlite_sink::LocalSqlite};
-use mcp_warden_core::config::{Config, TelegramConfig};
+use mcp_warden_core::config::{Config, Preset, TelegramConfig};
 use mcp_warden_core::error::{Result, WardenError};
 use mcp_warden_core::keychain::KeychainStore;
-use mcp_warden_core::presets::frozen::FrozenSource;
+use mcp_warden_core::presets::PresetSource;
 use mcp_warden_core::stamp::Scope;
 use rmcp::ServiceExt;
 use std::path::Path;
@@ -35,6 +35,10 @@ pub async fn cmd(config_dir: &Path, account_dir: Option<&Path>) -> Result<()> {
     let keychain: Arc<dyn KeychainStore> = crate::cli::keychain_for_env();
     // Spec §9.10 — refuse to start if any preset references a missing secret.
     let cfg = Config::load_and_validate(&config_path, keychain.as_ref())?;
+    #[cfg(target_os = "linux")]
+    if let Err(e) = mcp_warden_core::stamp::persistent_preset_approvals() {
+        tracing::warn!("cannot verify persistent preset approvals: {e}");
+    }
 
     // Serve exactly the presets validated above; the file is never re-read,
     // so edits made after startup need a restart (and pass validation then).
@@ -43,12 +47,14 @@ pub async fn cmd(config_dir: &Path, account_dir: Option<&Path>) -> Result<()> {
     let scope = mcp_warden_core::stamp::Scope::of(config_dir, account_dir)
         .inspect_err(|e| tracing::warn!("cannot resolve the config dir: {e}"))
         .ok();
-    let (served, warnings) = presets_to_serve(&cfg, keychain.as_ref(), scope.as_ref());
-    for w in warnings {
+    let presets = Arc::new(LiveApprovals {
+        configured: cfg.preset.clone(),
+        keychain: keychain.clone(),
+        scope,
+    });
+    for w in presets.apply(&mut cfg.preset.clone()) {
         tracing::warn!("{w}");
     }
-    let presets: Arc<dyn mcp_warden_core::presets::PresetSource> =
-        Arc::new(FrozenSource::new(served));
     let transports = build_approval(&cfg, keychain.as_ref(), config_dir, account_dir)?;
     // With Telegram configured and confirmed, listen for `/lock` (and
     // deliver button presses) for as long as the server runs; servers take
@@ -119,19 +125,37 @@ pub async fn cmd(config_dir: &Path, account_dir: Option<&Path>) -> Result<()> {
 /// How often a running server moves the audit anchor (when the log grew).
 const ANCHOR_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// The presets the server serves: the config's, with every `auto` preset
-/// that no human confirmed in its current form in this config dir
-/// (`scope`) run as `prompt` (an agent may have edited the file, or pointed
-/// `MCP_WARDEN_CONFIG_DIR` at a dir of its own with a copy of a confirmed
-/// preset), and a warning for each.
-fn presets_to_serve(
-    cfg: &Config,
-    kc: &dyn KeychainStore,
-    scope: Option<&mcp_warden_core::stamp::Scope>,
-) -> (Vec<mcp_warden_core::config::Preset>, Vec<String>) {
-    let mut presets = cfg.preset.clone();
-    let warnings = mcp_warden_core::stamp::demote_unconfirmed_auto(&mut presets, kc, scope);
-    (presets, warnings)
+/// Freeze the validated configuration, never the result of a stamp check.
+/// Start each lookup from the original policy so a running server can
+/// both pick up a new confirmation and lose one that no longer verifies.
+struct LiveApprovals {
+    configured: Vec<Preset>,
+    keychain: Arc<dyn KeychainStore>,
+    scope: Option<Scope>,
+}
+
+impl LiveApprovals {
+    fn apply(&self, presets: &mut [Preset]) -> Vec<String> {
+        mcp_warden_core::stamp::demote_unconfirmed_auto(
+            presets,
+            self.keychain.as_ref(),
+            self.scope.as_ref(),
+        )
+    }
+}
+
+impl PresetSource for LiveApprovals {
+    fn list(&self) -> Result<Vec<Preset>> {
+        let mut presets = self.configured.clone();
+        self.apply(&mut presets);
+        Ok(presets)
+    }
+
+    fn find(&self, name: &str) -> Result<Option<Preset>> {
+        let mut preset = self.configured.iter().find(|p| p.name == name).cloned();
+        self.apply(preset.as_mut_slice());
+        Ok(preset)
+    }
 }
 
 /// Longest JSON-RPC message accepted on stdin. Real calls are far smaller —
@@ -587,7 +611,7 @@ mod tests {
     #[test]
     fn unconfirmed_auto_presets_are_served_as_prompt() {
         use mcp_warden_core::config::ApprovalPolicy;
-        let kc = mcp_warden_core::keychain::memory::InMemoryKeychain::new();
+        let kc = Arc::new(mcp_warden_core::keychain::memory::InMemoryKeychain::new());
         let cfg: Config = toml::from_str(
             r#"
             [[preset]]
@@ -603,27 +627,79 @@ mod tests {
         .unwrap();
         let dir = tempfile::tempdir().unwrap();
         let scope = mcp_warden_core::stamp::Scope::of(dir.path(), None).unwrap();
-        let (served, warnings) = presets_to_serve(&cfg, &kc, Some(&scope));
-        assert_eq!(served[0].approval, ApprovalPolicy::Prompt);
-        assert_eq!(warnings.len(), 1);
-        mcp_warden_core::stamp::record(
-            &kc,
-            &mcp_warden_core::stamp::preset_stamp_name("gh"),
-            &mcp_warden_core::stamp::preset_fingerprint(&cfg.preset[0]),
-            &scope,
-        )
-        .unwrap();
-        let (served, warnings) = presets_to_serve(&cfg, &kc, Some(&scope));
-        assert_eq!(served[0].approval, ApprovalPolicy::Auto);
-        assert!(warnings.is_empty());
-
-        // Audit 2026-12, X8: the same preset, copied unchanged into a
-        // config dir the agent started its own server on, asks there.
+        let source = LiveApprovals {
+            configured: cfg.preset.clone(),
+            keychain: kc.clone(),
+            scope: Some(scope.clone()),
+        };
+        let assert_policy = |expected| {
+            assert_eq!(source.find("gh").unwrap().unwrap().approval, expected);
+            assert_eq!(source.list().unwrap()[0].approval, expected);
+        };
+        let entry = mcp_warden_core::stamp::preset_stamp_name("gh");
+        let fingerprint = mcp_warden_core::stamp::preset_fingerprint(&cfg.preset[0]);
+        let approve = |scope: &Scope, fp: &str| {
+            mcp_warden_core::stamp::record(kc.as_ref(), &entry, fp, scope).unwrap();
+        };
+        assert_policy(ApprovalPolicy::Prompt);
         let other = tempfile::tempdir().unwrap();
-        let elsewhere = mcp_warden_core::stamp::Scope::of(other.path(), None).unwrap();
-        let (served, warnings) = presets_to_serve(&cfg, &kc, Some(&elsewhere));
-        assert_eq!(served[0].approval, ApprovalPolicy::Prompt);
-        assert!(warnings[0].contains("for this config dir"), "{warnings:?}");
+        approve(&Scope::of(other.path(), None).unwrap(), &fingerprint);
+        assert_policy(ApprovalPolicy::Prompt);
+        approve(&scope, &fingerprint);
+        assert_policy(ApprovalPolicy::Auto);
+        approve(&scope, "a different preset");
+        assert_policy(ApprovalPolicy::Prompt);
+        approve(&scope, &fingerprint);
+        assert_policy(ApprovalPolicy::Auto);
+        kc.delete(&entry).unwrap();
+        assert_policy(ApprovalPolicy::Prompt);
+    }
+
+    #[tokio::test]
+    async fn named_tool_descriptions_and_policies_follow_live_stamps() {
+        use mcp_warden_core::{config::ApprovalPolicy, keychain::memory::InMemoryKeychain, stamp};
+        let mut cfg: Config =
+            toml::from_str(include_str!("../../tests/fixtures/named_commands.toml")).unwrap();
+        let p = &mut cfg.preset[0];
+        p.commands[0].approval = Some(ApprovalPolicy::Auto);
+        p.commands[1].approval = Some(ApprovalPolicy::Deny);
+        let kc = Arc::new(InMemoryKeychain::new());
+        let dir = tempfile::tempdir().unwrap();
+        let scope = Scope::of(dir.path(), None).unwrap();
+        let source = Arc::new(LiveApprovals {
+            configured: vec![p.clone()],
+            keychain: kc.clone(),
+            scope: Some(scope.clone()),
+        });
+        let executor = Arc::new(ActionExecutor::new(
+            kc.clone(),
+            Arc::new(crate::approval::always_deny::AlwaysDeny),
+            None,
+            Arc::new(LocalSqlite::open(&dir.path().join("audit.db")).unwrap()),
+        ));
+        let server = WardenServer::new(source, executor);
+        let entry = stamp::preset_stamp_name(&p.name);
+        for policy in ["prompt", "auto", "prompt"] {
+            if policy == "auto" {
+                stamp::record(kc.as_ref(), &entry, &stamp::preset_fingerprint(p), &scope).unwrap();
+            } else {
+                kc.delete(&entry).unwrap();
+            }
+            let listed = server.list_presets().await.unwrap().0.presets;
+            assert_eq!(listed[0].approval, "prompt");
+            assert_eq!(listed[0].commands[0].approval, policy);
+            assert_eq!(listed[0].commands[1].approval, "deny");
+            let tool = server
+                .served_tools()
+                .into_iter()
+                .find(|t| t.name == "ssh_deploy_tail_log")
+                .unwrap();
+            assert!(
+                tool.description
+                    .unwrap()
+                    .contains(&format!("approval: {policy}"))
+            );
+        }
     }
 
     #[test]

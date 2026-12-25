@@ -700,7 +700,7 @@ fn passthrough_simulator_accepts_shell_commands_and_keeps_approval() {
     simulate(tmp.path(), &["deploy", "--command", "echo hello | cat"])
         .success()
         .stdout(predicate::str::contains(
-            "ALLOWED — runs without asking (auto)",
+            "ALLOWED — would ask for approval (prompt)",
         ));
     let raw = fs::read_to_string(&path)
         .unwrap()
@@ -833,7 +833,7 @@ fn preset_test_simulates_ssh_and_db_calls() {
     simulate(tmp.path(), &["deploy", "--command", "docker compose pull"])
         .success()
         .stdout(predicate::str::contains(
-            "ALLOWED — runs without asking (auto)",
+            "ALLOWED — would ask for approval (prompt)",
         ));
     simulate(
         tmp.path(),

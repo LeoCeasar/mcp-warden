@@ -15,6 +15,19 @@ Every decision — `approved`, `denied`, `timeout`, `windowed`, plus `refused`
 (the prompt could not be shown) — is written to the append-only audit log
 regardless of transport.
 
+## When preset confirmations take effect
+
+The server keeps the preset definitions it validated at startup. Each call,
+`list_presets` and `tools/list` checks the current confirmation against those
+definitions, including per-command `auto` policies. Missing, unreadable or
+changed confirmations count as `prompt`. An already authorized call can
+finish. `preset test` simulates the effective policy for the **on-disk**
+config. After an edit that config can differ from the running server.
+
+By default confirmations live in the OS keychain. For Linux containers see
+[persistent signed preset approvals](container-approvals.md) for a durable
+volume and an isolated operator terminal.
+
 ## How the transport is chosen
 
 Resolved once when `mcp-warden mcp` starts (config is load-once-and-freeze):
@@ -127,7 +140,8 @@ the same configuration directory and keychain access.
    Enter does not approve a confirmation. Enlarge a small terminal until
    the full request fits. Timeout, terminal errors and noninteractive
    input never grant approval. No prompt is relayed to another SSH shell.
-   Restart the MCP server after confirming changes to its frozen config.
+   A running MCP server checks the confirmation on the next lookup.
+   Restart only to load changes to the preset definition or transport settings.
 
 Set the flag to false or remove the file to disable future terminal
 confirmations. Existing stamps remain valid until their normal invalidation.

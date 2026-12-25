@@ -6,6 +6,9 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Added
 
+- **Live preset approvals.** MCP calls and discovery recheck confirmations against the validated startup configuration. `preset test` checks stamps against the config on disk. Configuration changes still require a restart.
+- **Persistent Linux preset approvals.** [Operator-signed records](docs/container-approvals.md) can survive container recreation. The runtime needs only the public key and read-only records. The OS keychain remains the default.
+
 - **Linux TUI confirmations.** A root-managed policy can explicitly allow terminal confirmation of presets, wrapped servers, credential changes, unlock and Telegram settings. Disabled by default. Any process that controls the terminal can approve when enabled. See [setup](docs/approval-transports.md#linux-terminal-confirmations).
 
 - **SSH command length per preset.** `max_command_bytes` (`preset add … --max-command-bytes`) sets a limit of 1–65536 UTF-8 bytes for `ssh_exec` and the longest expansion of each `ssh_run` template. The default stays at 1024 bytes. Approval prompts still require the full summary to fit.

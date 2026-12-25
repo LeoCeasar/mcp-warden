@@ -887,8 +887,11 @@ fn test_preset(
         );
         return Ok(());
     };
-    // A simulated call reads no secret and sends nothing; it only runs the
-    // checks the server runs before it would ask for approval.
+    // Read approval metadata, never the upstream credential. Match the
+    // server's effective policy even when a configured auto is unconfirmed.
+    let mut cfg = cfg;
+    let scope = crate::cli::confirm::scope_of(config_path, account_dir).ok();
+    mcp_warden_core::stamp::demote_unconfirmed_auto(&mut cfg.preset, kc, scope.as_ref());
     let p = cfg
         .find(&args.name)
         .ok_or_else(|| WardenError::PresetNotFound(args.name.clone()))?;

@@ -2760,6 +2760,7 @@ dependencies = [
  "libc",
  "linux-keyutils-keyring-store",
  "regex",
+ "ring",
  "rusqlite",
  "russh",
  "serde",

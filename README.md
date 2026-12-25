@@ -133,7 +133,7 @@ mcp-warden run github               # what the rewired entry runs: the server, w
 | `mcp-warden secret list`                   | List secret names (never values)                         |
 | `mcp-warden secret remove <name>`          | Delete a secret from the keychain, after you approve it in the approval prompt |
 | `mcp-warden preset add <name> ...`         | Define a preset (`--confirm-auto` required for `auto`, then an approval prompt confirms it) |
-| `mcp-warden preset confirm [name]...`      | Confirm `auto` presets through the approval prompt; an edited `auto` preset asks until confirmed again, and a confirmation holds only in the config dir it was made in |
+| `mcp-warden preset confirm [name]...`      | Confirm `auto` presets through the approval prompt; an edited `auto` preset asks until confirmed again, and a confirmation holds only in the config dir it was made in. Unchanged presets pick up confirmations on the next call. [Linux container persistence](docs/container-approvals.md) |
 | `mcp-warden preset list`                   | Show all presets                                         |
 | `mcp-warden preset test <name>`            | Validate a preset against the current keychain           |
 | `mcp-warden preset test <name> GET /path`  | Policy simulator: would this call be allowed, and why? Sends nothing (`--command`, `--get`/`--put`, `--query` for other tools) |

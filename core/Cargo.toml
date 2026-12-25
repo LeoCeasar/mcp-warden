@@ -49,6 +49,10 @@ windows-native-keyring-store = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 linux-keyutils-keyring-store = "1"
+ring = "0.17"
+
+[target.'cfg(all(unix, not(target_os = "linux")))'.dev-dependencies]
+ring = "0.17"
 
 [dev-dependencies]
 tempfile = "3"

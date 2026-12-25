@@ -142,7 +142,17 @@ impl WardenServer {
 
     /// Every tool this server offers, as `tools/list` returns them.
     pub fn served_tools(&self) -> Vec<rmcp::model::Tool> {
-        self.tool_router.list_all()
+        // Route names and schemas are frozen. Refresh the approval text
+        // of generated tools so tools/list agrees with list_presets.
+        let mut tools = self.tool_router.list_all();
+        if let Ok(presets) = self.presets.list() {
+            for updated in super::generated::tools(&presets) {
+                if let Some(tool) = tools.iter_mut().find(|t| t.name == updated.name) {
+                    tool.description = updated.description;
+                }
+            }
+        }
+        tools
     }
 
     /// Set the names `get_secret_for_env` may reveal (see `revealable`).
@@ -703,7 +713,7 @@ impl ServerHandler for WardenServer {
             .is_some_and(|version| version >= ProtocolVersion::V_2026_07_28);
         Ok(ListToolsResult {
             result_type: Some(ResultType::COMPLETE),
-            tools: self.tool_router.list_all(),
+            tools: self.served_tools(),
             meta: None,
             next_cursor: None,
             ttl_ms: supports_cache_hints.then_some(0),

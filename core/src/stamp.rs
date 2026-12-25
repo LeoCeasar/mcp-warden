@@ -11,6 +11,10 @@
 //! canonical form (`stamp/preset/<name>`, `stamp/server/<name>`,
 //! `stamp/telegram`); any edit to the entry changes the hash and voids it.
 //!
+//! Linux may instead use operator-signed persistent records for presets
+//! alone (see `durable`). All other confirmation types and default installs
+//! use the keychain scheme below.
+//!
 //! The keychain is the one store the agent cannot write without going
 //! through the OS (threat model, N2), and the CLI writes a stamp only after
 //! a human approves it in the approval prompt: `secret add` refuses
@@ -38,6 +42,9 @@
 //! asking (audit 2026-12, X11). It is no human confirmation — storing a new
 //! entry asks nobody — but replacing a value asks (X9), so a record never
 //! makes an existing entry writable without that ask.
+
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod durable;
 
 use crate::config::{ApprovalPolicy, Auth, Config, Preset, TelegramConfig, WrappedServer};
 use crate::error::Result;
@@ -227,6 +234,13 @@ pub fn confirmed_telegram<'a>(
     )
 }
 
+/// Which store a Linux operator has provisioned. A malformed installation
+/// must be distinguishable from a missing confirmation in diagnostics.
+#[cfg(target_os = "linux")]
+pub fn persistent_preset_approvals() -> Result<bool> {
+    Ok(durable::open()?.is_some())
+}
+
 /// The keychain entry that holds a preset's stamp.
 pub fn preset_stamp_name(name: &str) -> String {
     format!("stamp/preset/{name}")
@@ -332,6 +346,12 @@ pub fn check(
     fingerprint: &str,
     scope: &Scope,
 ) -> Result<Confirmation> {
+    #[cfg(target_os = "linux")]
+    if entry.starts_with("stamp/preset/")
+        && let Some(store) = durable::open()?
+    {
+        return store.check(entry, fingerprint, scope);
+    }
     let Some(stored) = kc.get(entry)? else {
         return Ok(Confirmation::Missing);
     };
@@ -372,6 +392,12 @@ pub fn check(
 /// dirs stay; in the account's own dir, a stamp from before dirs were named
 /// is replaced, so it cannot bring back what it confirmed.
 pub fn record(kc: &dyn KeychainStore, entry: &str, fingerprint: &str, scope: &Scope) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if entry.starts_with("stamp/preset/")
+        && let Some(store) = durable::open()?
+    {
+        return store.record(entry, fingerprint, scope);
+    }
     let key = signing_key(kc)?;
     let tag = scope.tag();
     let mut kept: Vec<Token> = kc
