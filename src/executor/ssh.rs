@@ -281,6 +281,7 @@ mod tests {
             port: Some(22),
             secret: Some("k".into()),
             command_filter: Default::default(),
+            max_command_bytes: None,
             allowed_commands: vec![
                 "^docker compose (pull|up -d|ps)$".into(),
                 "^git pull$".into(),
@@ -427,10 +428,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn max_command_bytes_counts_utf8_and_preserves_prompt_checks() {
+        let server = TestSshServer::start(Behaviour::Echo).await;
+        let (exec, preset, _dir) = against(&server, 10);
+        let mut preset = passthrough(preset);
+        preset.max_command_bytes = Some(65536);
+        let command = format!("echo {}中", "x".repeat(65528));
+        let err = run(&exec, &preset, format!("{command}x"))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("65536 bytes"), "{err}");
+        preset.approval = ApprovalPolicy::Prompt;
+        let err = run(&exec, &preset, command.clone()).await.unwrap_err();
+        assert!(
+            err.to_string().contains("too long to show in full"),
+            "{err}"
+        );
+        assert!(server.commands.lock().unwrap().is_empty());
+        preset.approval = ApprovalPolicy::Auto;
+        run(&exec, &preset, command.clone()).await.unwrap();
+        assert_eq!(*server.commands.lock().unwrap(), [command]);
+    }
+
+    #[test]
+    fn max_command_bytes_can_tighten_strict_mode() {
+        use crate::executor::policy::{Request, check_request};
+        let mut preset = p();
+        preset.max_command_bytes = Some(7);
+        let req = Request::Ssh {
+            command: "git pull",
+        };
+        check_request(&p(), &req).unwrap();
+        let err = check_request(&preset, &req).unwrap_err().to_string();
+        assert!(err.contains("7 bytes"), "{err}");
+    }
+
+    #[tokio::test]
     async fn passthrough_still_limits_command_size() {
         let server = TestSshServer::start(Behaviour::Echo).await;
         let (exec, preset, _dir) = against(&server, 10);
-        let command = "x".repeat(crate::executor::limits::MAX_SSH_COMMAND_BYTES + 1);
+        let command = "x".repeat(crate::executor::limits::DEFAULT_SSH_COMMAND_BYTES + 1);
         let error = run(&exec, &passthrough(preset), command).await.unwrap_err();
         assert!(error.to_string().contains("ssh_exec command"), "{error}");
         assert!(error.to_string().contains("limit"), "{error}");

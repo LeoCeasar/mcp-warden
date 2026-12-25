@@ -23,8 +23,8 @@ pub enum SecretCmd {
 /// `mcp-warden secret …`. The CLI cannot tell a human from an agent with a
 /// shell, so a new entry is stored as asked, but replacing or removing one
 /// that exists — a preset's token, a wrapped server's key, the Telegram
-/// bot's token — asks a human first through the approval prompt (never the
-/// terminal), and is audited (audit 2026-12, X9). `config_dir` is only for
+/// bot's token — asks a human first through the approval prompt
+/// and is audited (audit 2026-12, X9). `config_dir` is only for
 /// what the prompt says uses the entry, and for the audit log.
 pub async fn run(
     cmd: SecretCmd,

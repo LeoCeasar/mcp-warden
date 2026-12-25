@@ -15,8 +15,8 @@ use std::sync::Arc;
 #[derive(Debug, Args)]
 pub struct ApprovalArgs {
     /// Preset name — or `telegram-test` (check the Telegram setup) or
-    /// `telegram-confirm` (confirm `[approval.telegram]` through the desktop
-    /// prompt; until then Telegram is not used).
+    /// `telegram-confirm` (confirm `[approval.telegram]` via desktop or
+    /// an administrator-enabled Linux TUI; until then Telegram is not used).
     pub preset: String,
     /// New approval policy. Omit it in `approval telegram-test` and
     /// `approval telegram-confirm`.
@@ -172,8 +172,8 @@ pub async fn telegram_test(
 }
 
 /// `mcp-warden approval telegram-confirm [--without-desktop]`: confirm
-/// `[approval.telegram]` as it is now, in this config dir, through the
-/// desktop prompt only. Until it is confirmed nothing uses it, and any edit
+/// `[approval.telegram]` as it is now, in this config dir, independently
+/// of the bot. Until it is confirmed nothing uses it, and any edit
 /// to it needs a new confirmation: whoever can edit the config — the agent
 /// included — could otherwise send every prompt to a bot and chat of its
 /// choosing (audit 2026-12, X2 (b)).
@@ -184,6 +184,12 @@ pub async fn telegram_confirm(
     without_desktop: bool,
 ) -> Result<()> {
     let has_native_dialog = cfg!(any(target_os = "macos", windows));
+    let tui = cfg!(target_os = "linux") && super::mcp::transport_env().as_deref() == Some("tui");
+    if tui && without_desktop {
+        return Err(WardenError::Validation(
+            "--without-desktop cannot be combined with TUI confirmation".into(),
+        ));
+    }
     let on_trust = on_trust_without_desktop(without_desktop, has_native_dialog)?;
     let cfg = load(config_dir)?;
     let tg = telegram_section(&cfg)?;
@@ -215,7 +221,7 @@ pub async fn telegram_confirm(
         ),
         Err(e) => {
             eprintln!("Not confirmed: {e}");
-            if !has_native_dialog && !on_trust && crate::executor::prompt_not_shown(&e) {
+            if !tui && !has_native_dialog && !on_trust && crate::executor::prompt_not_shown(&e) {
                 eprintln!(
                     "No desktop session? Re-run with --without-desktop to confirm these settings \
                      without a prompt (see docs/approval-transports.md)."

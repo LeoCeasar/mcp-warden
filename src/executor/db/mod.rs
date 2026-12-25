@@ -225,6 +225,7 @@ mod tests {
             port: Some(5432),
             secret: Some("k".into()),
             command_filter: Default::default(),
+            max_command_bytes: None,
             allowed_commands: vec![],
             allow_sftp: false,
             sftp_allowed_paths: vec![],

@@ -207,6 +207,7 @@ fn build_preset(api: OpenAPI, opts: FromOpenapiOptions<'_>) -> Result<Bootstrapp
         port: None,
         secret: None,
         command_filter: Default::default(),
+        max_command_bytes: None,
         allowed_commands: vec![],
         timeout_seconds: None,
         known_hosts: None,

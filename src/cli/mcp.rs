@@ -251,11 +251,9 @@ enum Asking {
     /// A confirmation that lasts or lifts a protection — a stamp (`preset
     /// confirm`, an `auto` set from the CLI, the first `run` of a wrapped
     /// server), replacing or removing a keychain entry that exists, or
-    /// `unlock`. Never asked in the terminal.
+    /// `unlock`. Terminal confirmation needs explicit system policy.
     Confirmation,
-    /// `approval telegram-confirm`: the desktop prompt only. Never
-    /// Telegram, whose bot and chat are what is being confirmed, and never
-    /// the TUI.
+    /// Never ask Telegram to confirm its own settings.
     TelegramSettings,
 }
 
@@ -272,9 +270,7 @@ pub(crate) fn build_approval(
 }
 
 /// The approval transports for a confirmation that lasts or lifts a
-/// protection: like `build_approval`, but the TUI never asks
-/// (`confirmation_plan`). With the TUI as the only prompt left this fails,
-/// so nothing is confirmed and a lock stays.
+/// protection. A terminal is never an implicit fallback.
 pub(crate) fn build_confirmation_approval(
     cfg: &Config,
     kc: &dyn KeychainStore,
@@ -284,8 +280,7 @@ pub(crate) fn build_confirmation_approval(
     build_transports(cfg, kc, config_dir, account_dir, Asking::Confirmation)
 }
 
-/// The approval transport for `approval telegram-confirm`: the native
-/// desktop prompt, and nothing else.
+/// Confirm Telegram settings via desktop or an explicitly enabled Linux TUI.
 pub(crate) fn build_telegram_confirmation_approval(
     cfg: &Config,
     kc: &dyn KeychainStore,
@@ -319,11 +314,20 @@ fn choose<'a>(
     has_native_dialog: bool,
     stderr_is_tty: bool,
     asking: Asking,
+    allow_tui_confirmation: bool,
     warnings: &mut Vec<String>,
 ) -> Result<Choice<'a>> {
+    let terminal_confirmation = allow_tui_confirmation
+        && !has_native_dialog
+        && env_choice == Some("tui")
+        && asking != Asking::Call;
     if asking == Asking::TelegramSettings {
         return Ok(Choice {
-            primary: Kind::Desktop,
+            primary: if terminal_confirmation {
+                Kind::Tui
+            } else {
+                Kind::Desktop
+            },
             fallback: None,
             telegram: None,
         });
@@ -341,6 +345,8 @@ fn choose<'a>(
     )?;
     let (primary, fallback) = match asking {
         Asking::Call => plan,
+        // plan_transports has already rejected conflicts with confirmed Telegram.
+        _ if terminal_confirmation => (Kind::Tui, None),
         _ => confirmation_plan(plan)?,
     };
     Ok(Choice {
@@ -350,6 +356,12 @@ fn choose<'a>(
     })
 }
 
+pub(super) fn transport_env() -> Option<String> {
+    std::env::var("MCP_WARDEN_APPROVAL_TRANSPORT")
+        .ok()
+        .map(|v| v.trim().to_lowercase())
+}
+
 fn build_transports(
     cfg: &Config,
     kc: &dyn KeychainStore,
@@ -357,8 +369,7 @@ fn build_transports(
     account_dir: Option<&Path>,
     asking: Asking,
 ) -> Result<ApprovalTransports> {
-    let env_choice = std::env::var("MCP_WARDEN_APPROVAL_TRANSPORT").ok();
-    let env_choice = env_choice.as_deref().map(str::trim).map(str::to_lowercase);
+    let env_choice = transport_env();
     // Debug builds only, and only with the in-memory keychain (which holds
     // no real secret): a fixed answer, so CLI tests never put a dialog on
     // the developer's screen.
@@ -381,6 +392,9 @@ fn build_transports(
     // were made in, like every stamp (X8).
     let scope = Scope::of(config_dir, account_dir).ok();
     let mut warnings = Vec::new();
+    let allow_tui_confirmation = asking != Asking::Call
+        && env_choice.as_deref() == Some("tui")
+        && crate::approval::tui_policy::enabled()?;
     let chosen = choose(
         cfg,
         kc,
@@ -389,6 +403,7 @@ fn build_transports(
         cfg!(any(target_os = "macos", windows)),
         std::io::stderr().is_terminal(),
         asking,
+        allow_tui_confirmation,
         &mut warnings,
     );
     for w in warnings {
@@ -415,6 +430,7 @@ fn build_transports(
                 Arc::new(TelegramApproval::new(bot).with_timeout(tg.timeout_seconds))
             }
             Kind::Desktop => desktop_transport(),
+            Kind::Tui if asking != Asking::Call => Arc::new(TuiApproval::confirmation()),
             Kind::Tui => Arc::new(TuiApproval::from_stderr()),
         })
     };
@@ -451,8 +467,8 @@ fn build_transports(
 /// and a terminal prompt answers to whoever holds the terminal: an agent
 /// gives mcp-warden one (`script -q /dev/null …`) and types `y`. Where a
 /// native dialog exists, `tui` is ignored and the dialog asks
-/// (`build_transports` says so on stderr). Confirmations never ask in the
-/// terminal on any platform (`confirmation_plan`).
+/// (`build_transports` says so on stderr). Linux confirmation opt-in is
+/// checked separately in `choose`.
 fn plan_transports(
     env_choice: Option<&str>,
     telegram: Option<bool>,
@@ -495,18 +511,16 @@ const TUI_IGNORED: &str = "warning: MCP_WARDEN_APPROVAL_TRANSPORT=tui ignored: t
                            native approval dialog, and a terminal prompt can be answered by \
                            whatever holds the terminal";
 
-/// The plan for a confirmation that lasts or lifts a protection (a stamp,
-/// `unlock`): the TUI never asks it. A TUI fallback is dropped — the
+/// Without system opt-in the TUI never confirms. A TUI fallback is dropped — the
 /// primary's timeout then stands — and a TUI primary is refused, so the
 /// confirmation fails closed: nothing is stamped, a lock stays.
 fn confirmation_plan((primary, fallback): (Kind, Option<Kind>)) -> Result<(Kind, Option<Kind>)> {
     if primary == Kind::Tui {
         return Err(WardenError::Validation(
-            "a terminal prompt can be answered by whatever holds the terminal — the agent \
-             included — so it never confirms a preset, a wrapped server, a keychain change or \
-             an unlock; unset MCP_WARDEN_APPROVAL_TRANSPORT to use the desktop prompt, or \
-             configure [approval.telegram] and confirm it (`mcp-warden approval \
-             telegram-confirm`)"
+            "a terminal prompt can be answered by whatever holds the terminal. \
+             Use the desktop prompt or confirmed [approval.telegram], or explicitly enable \
+             [approval] allow_tui_confirmation = true in the root-managed \
+             /etc/mcp-warden/approval.toml on Linux"
                 .into(),
         ));
     }
@@ -681,11 +695,11 @@ mod tests {
     }
 
     /// Audit 2026-12, X2. A confirmation that lasts or lifts a protection
-    /// (a stamp, `unlock`) never asks in the terminal, on any platform and
+    /// (a stamp, `unlock`) by default never asks in the terminal, on any platform and
     /// whatever the environment says: a TUI primary is refused (nothing is
     /// confirmed, a lock stays), a TUI fallback is dropped.
     #[test]
-    fn a_confirmation_never_asks_in_the_terminal() {
+    fn default_confirmation_never_asks_in_the_terminal() {
         let err = confirmation_plan(plan(Some("tui"), None, LINUX, TTY))
             .unwrap_err()
             .to_string();
@@ -793,6 +807,7 @@ mod tests {
                         native,
                         tty,
                         asking,
+                        false,
                         &mut warnings,
                     )
                     .unwrap();
@@ -808,7 +823,18 @@ mod tests {
             }
         }
         // A config dir that cannot be resolved confirms nothing either.
-        let chosen = choose(&cfg, &kc, None, None, MAC, PIPE, Asking::Call, &mut vec![]).unwrap();
+        let chosen = choose(
+            &cfg,
+            &kc,
+            None,
+            None,
+            MAC,
+            PIPE,
+            Asking::Call,
+            false,
+            &mut vec![],
+        )
+        .unwrap();
         assert_eq!((chosen.primary, chosen.fallback), (Kind::Desktop, None));
 
         confirm_telegram_settings(&kc, &cfg, &scope);
@@ -822,6 +848,7 @@ mod tests {
                 MAC,
                 PIPE,
                 asking,
+                false,
                 &mut warnings,
             )
             .unwrap();
@@ -840,6 +867,7 @@ mod tests {
             MAC,
             PIPE,
             Asking::Call,
+            false,
             &mut warnings,
         )
         .unwrap();
@@ -851,7 +879,44 @@ mod tests {
         );
     }
 
-    /// `approval telegram-confirm` asks through the desktop prompt only:
+    #[test]
+    fn system_opt_in_requires_explicit_linux_tui_and_respects_confirmed_telegram() {
+        let kc = mcp_warden_core::keychain::memory::InMemoryKeychain::new();
+        let (cfg, _dir, scope) = telegram_config(123);
+        let select = |env, native, asking| {
+            choose(
+                &cfg,
+                &kc,
+                Some(&scope),
+                env,
+                native,
+                TTY,
+                asking,
+                true,
+                &mut vec![],
+            )
+        };
+        for asking in [Asking::Confirmation, Asking::TelegramSettings] {
+            let c = select(Some("tui"), LINUX, asking).unwrap();
+            assert_eq!((c.primary, c.fallback), (Kind::Tui, None));
+            assert!(c.telegram.is_none());
+            for (env, native) in [(None, LINUX), (Some("desktop"), LINUX), (Some("tui"), MAC)] {
+                let c = select(env, native, asking).unwrap();
+                assert_eq!((c.primary, c.fallback), (Kind::Desktop, None));
+            }
+        }
+        confirm_telegram_settings(&kc, &cfg, &scope);
+        assert!(select(Some("tui"), LINUX, Asking::Confirmation).is_err());
+        assert_eq!(
+            select(None, LINUX, Asking::Confirmation).unwrap().primary,
+            Kind::Telegram
+        );
+        let c = select(Some("tui"), LINUX, Asking::TelegramSettings).unwrap();
+        assert_eq!(c.primary, Kind::Tui);
+        assert!(c.telegram.is_none());
+    }
+
+    /// By default `approval telegram-confirm` asks through the desktop prompt only:
     /// never Telegram — the bot being confirmed must not confirm itself,
     /// even settings confirmed before — and never the TUI, whatever the
     /// environment says.
@@ -874,6 +939,7 @@ mod tests {
                         native,
                         tty,
                         Asking::TelegramSettings,
+                        false,
                         &mut warnings,
                     )
                     .unwrap();

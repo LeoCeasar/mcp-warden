@@ -640,6 +640,10 @@ mod tests {
             preset_fingerprint(&explicit_strict),
             preset_fingerprint(&strict)
         );
+        let mut larger = value.clone();
+        larger["max_command_bytes"] = 65536.into();
+        let larger: Preset = serde_json::from_value(larger).unwrap();
+        assert_ne!(preset_fingerprint(&larger), preset_fingerprint(&strict));
         value["command_filter"] = "passthrough".into();
         let mut presets = vec![serde_json::from_value::<Preset>(value).unwrap()];
         let warnings = demote_unconfirmed_auto(&mut presets, &kc, Some(&scope));

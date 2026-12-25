@@ -147,6 +147,9 @@ pub struct AddArgs {
     /// sends any shell command unchanged and ignores allowed_commands.
     #[arg(long, value_parser = ["strict", "passthrough"], default_value = "strict")]
     pub command_filter: String,
+    /// SSH: maximum command length in UTF-8 bytes (1–65536, default 1024).
+    #[arg(long, value_name = "BYTES")]
+    pub max_command_bytes: Option<usize>,
     #[arg(long)]
     pub allow_sftp: bool,
     #[arg(long, value_delimiter = ',')]
@@ -547,6 +550,7 @@ fn add(args: AddArgs, config_path: &Path, kc: &dyn KeychainStore) -> Result<()> 
             _ => CommandFilter::Strict,
         },
         allowed_commands: args.allowed_commands,
+        max_command_bytes: args.max_command_bytes,
         timeout_seconds: args.timeout_seconds,
         known_hosts: args.known_hosts,
         allow_sftp: args.allow_sftp,
@@ -636,7 +640,11 @@ fn list(config_path: &Path) -> Result<()> {
             PresetType::Redis => "redis",
         };
         let filter = if p.preset_type == PresetType::Ssh {
-            format!(" command_filter={}", p.command_filter.as_str())
+            format!(
+                " command_filter={} max_command_bytes={}",
+                p.command_filter.as_str(),
+                p.command_limit()?
+            )
         } else {
             String::new()
         };
@@ -1006,7 +1014,7 @@ mod tests {
     }
 
     #[test]
-    fn passthrough_cli_writes_the_ssh_command_filter() {
+    fn passthrough_cli_writes_the_ssh_command_filter_and_max_command_bytes() {
         let args = AddCli::try_parse_from([
             "add",
             "shell",
@@ -1020,6 +1028,8 @@ mod tests {
             "dev_key",
             "--command-filter",
             "passthrough",
+            "--max-command-bytes",
+            "65536",
         ])
         .unwrap()
         .add;
@@ -1032,6 +1042,7 @@ mod tests {
         let cfg: Config = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         let value = serde_json::to_value(&cfg.preset[0]).unwrap();
         assert_eq!(value["command_filter"], "passthrough");
+        assert_eq!(value["max_command_bytes"], 65536);
         assert!(cfg.preset[0].allowed_commands.is_empty());
         assert_eq!(cfg.preset[0].approval, ApprovalPolicy::Prompt);
     }

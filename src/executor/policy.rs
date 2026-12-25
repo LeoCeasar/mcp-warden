@@ -85,7 +85,7 @@ impl<'a> Request<'a> {
 /// request rules (including the SSH command filter), in that order. Runs before any credential is touched
 /// (invariant 3).
 pub fn check_request(preset: &Preset, req: &Request) -> Result<()> {
-    super::limits::check(req)?;
+    super::limits::check(preset, req)?;
     if !req.fits(preset.preset_type) {
         return Err(WardenError::Validation(format!(
             "preset '{}' is not an {} preset; {} needs one",

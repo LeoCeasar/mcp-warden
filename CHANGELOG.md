@@ -6,6 +6,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Added
 
+- **Linux TUI confirmations.** A root-managed policy can explicitly allow terminal confirmation of presets, wrapped servers, credential changes, unlock and Telegram settings. Disabled by default. Any process that controls the terminal can approve when enabled. See [setup](docs/approval-transports.md#linux-terminal-confirmations).
+
+- **SSH command length per preset.** `max_command_bytes` (`preset add … --max-command-bytes`) sets a limit of 1–65536 UTF-8 bytes for `ssh_exec` and the longest expansion of each `ssh_run` template. The default stays at 1024 bytes. Approval prompts still require the full summary to fit.
+
 - **SSH shell passthrough per preset.** Set `command_filter = "passthrough"` or use `preset add … --command-filter passthrough` to send shell commands unchanged, including pipes, quotes and redirects, and ignore `allowed_commands`. This supports broader SSH permissions with command restrictions enforced on the server. The default remains `strict`; existing approval, audit, lock, expiry, host-key verification and resource limits apply in either mode. `ssh_run` retains its typed checks. The mode appears in preset discovery, CLI listings, confirmations and `doctor`; changing it invalidates an existing `auto` confirmation.
 
 ## [0.6.2]

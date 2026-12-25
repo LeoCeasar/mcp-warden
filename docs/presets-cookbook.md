@@ -157,13 +157,37 @@ The existing approval policy applies: use `prompt`, `deny`, or the usual
 confirmed `auto` policy. Passthrough adds no confirmation flag or extra
 approval step. Changing the mode invalidates an existing `auto` confirmation;
 confirm the updated preset and restart the MCP server as for other config
-changes. Audit, lock, expiry, host-key verification, the 1024-byte command
+changes. Audit, lock, expiry, host-key verification, the preset's command
 limit, timeout and output limits continue to apply. `ssh_run` and its typed
 parameters keep their checks in either mode.
 
 In this mode mcp-warden grants the command capabilities of the remote account,
 subject to the server's own restrictions. See [SSH hardening](ssh-hardening.md)
 for dedicated accounts and forced-command gates.
+
+## SSH — command length
+
+Set `max_command_bytes` in the SSH `[[preset]]` table, before any
+`[[preset.commands]]` entries. For example, to allow up to 64 KiB, add this line:
+
+```toml
+max_command_bytes = 65536
+```
+
+For a new preset, use `preset add … --max-command-bytes 65536`. The default
+is 1024 UTF-8 bytes and the valid range is 1–65536. Both `strict` and
+`passthrough` enforce the limit. It covers the original `ssh_exec` string
+and the longest possible expansion of each `ssh_run` template. Each named
+command parameter still has a 256-byte limit.
+
+If a call needs approval, the full summary, including the host and escaped
+command, must fit in the prompt (480 characters on desktop or TUI, 600 on
+Telegram). A larger byte limit does not expand the prompt. Split long
+commands into shorter calls if necessary.
+
+After editing an `auto` preset, run `mcp-warden preset confirm <name>`
+to confirm the new settings. Restart the MCP server after any config change.
+Check the effective limit with `mcp-warden preset list` or `list_presets`.
 
 ## SSH — named commands (v0.6.0)
 
@@ -212,7 +236,7 @@ params.path = { type = "path", pattern = "/srv/app/uploads/[a-z0-9._-]+" }
   `enum` may be part of one (`--lines={n}`). Only an `enum` may be the first
   word.
 - **Checked at startup.** A template that could ever produce shell syntax or a
-  command over 1024 bytes, an undeclared or unused parameter, or a bad pattern
+  command over the preset's byte limit, an undeclared or unused parameter, or a bad pattern
   stops the server with the preset and command named.
 - **Approval.** A command may set its own `approval`; the window is per
   command (`ssh_run:tail_log`), and the prompt shows the full command line —

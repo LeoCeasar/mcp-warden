@@ -64,7 +64,7 @@ pub fn lock(
 }
 
 /// `mcp-warden unlock` as the CLI runs it: ask through the configured
-/// approval transports (never the TUI), then remove the lock files.
+/// confirmation transports, then remove the lock files.
 pub async fn unlock_cmd(
     config_dir: &Path,
     account_dir: Option<&Path>,
@@ -93,12 +93,7 @@ pub async fn unlock_cmd(
 
 /// Ask through `exec`'s transports, then remove the lock files — the
 /// config dir's and the account's. Denied, timed out or failed: stay
-/// locked. `unlock_cmd` never asks in the terminal: whatever holds it
-/// answers, and an agent can hand mcp-warden one (`script -q /dev/null …`)
-/// and type `y`. What is left is as safe as the prompt the user set up: a
-/// local dialog can be clicked by an agent that drives the screen, and the
-/// Linux notification goes to the session bus the caller names (threat
-/// model, R1).
+/// locked. On Linux, terminal confirmations require system opt-in.
 pub async fn unlock(
     config_dir: &Path,
     account_dir: Option<&Path>,

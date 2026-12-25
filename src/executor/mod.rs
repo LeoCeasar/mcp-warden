@@ -761,6 +761,7 @@ mod tests {
             port: None,
             secret: None,
             command_filter: Default::default(),
+            max_command_bytes: None,
             allowed_commands: vec![],
             timeout_seconds: None,
             known_hosts: None,
@@ -1630,7 +1631,7 @@ mod tests {
         let (exec, _dir) = exec_with(approval.clone(), None);
         let mut ssh = ssh_preset();
         ssh.allowed_commands = vec![".*".into()];
-        let long = "a".repeat(limits::MAX_SSH_COMMAND_BYTES + 1);
+        let long = "a".repeat(limits::DEFAULT_SSH_COMMAND_BYTES + 1);
         let err = ssh::run(&exec, &ssh, long).await.unwrap_err();
         assert!(err.to_string().contains("ssh_exec command"), "{err}");
         let recent = exec.audit.recent(1).unwrap();

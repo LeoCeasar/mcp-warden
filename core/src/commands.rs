@@ -10,9 +10,7 @@
 
 use crate::config::{ApprovalPolicy, NamedCommand, ParamSpec, Preset, anchored_regex};
 use crate::error::{Result, WardenError};
-use crate::limits::{
-    MAX_SSH_COMMAND_BYTES, MAX_SSH_OUTPUT_BYTES, MAX_SSH_RUN_PARAM_BYTES, MAX_SSH_RUN_PARAMS,
-};
+use crate::limits::{MAX_SSH_OUTPUT_BYTES, MAX_SSH_RUN_PARAM_BYTES, MAX_SSH_RUN_PARAMS};
 use crate::ssh_words::check_words;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -105,6 +103,7 @@ pub fn tool_name(preset: &str, command: &str) -> String {
 /// command. Runs at startup, before the server serves anything.
 pub fn validate_preset(p: &Preset) -> Result<()> {
     let refuse = |what: String| WardenError::Validation(format!("preset '{}': {what}", p.name));
+    let limit = p.command_limit()?;
     if let Some(max) = p.max_output_bytes {
         check_output_limit(max).map_err(refuse)?;
     }
@@ -142,7 +141,7 @@ pub fn validate_preset(p: &Preset) -> Result<()> {
             }
             check_spec(spec).map_err(|e| refuse(format!("parameter '{name}': {e}")))?;
         }
-        check_template(&c.template, &c.params).map_err(|e| refuse(error_text(e)))?;
+        check_template(&c.template, &c.params, limit).map_err(|e| refuse(error_text(e)))?;
     }
     Ok(())
 }
@@ -230,7 +229,11 @@ fn check_spec(spec: &ParamSpec) -> std::result::Result<(), String> {
 /// parameter and every parameter is used exactly once; with every possible
 /// kind of value filled in, the command passes the shell-syntax check and
 /// its longest expansion fits the length limit.
-fn check_template(template: &str, params: &BTreeMap<String, ParamSpec>) -> Result<()> {
+fn check_template(
+    template: &str,
+    params: &BTreeMap<String, ParamSpec>,
+    limit: usize,
+) -> Result<()> {
     let words = parse_template(template)?;
     let bad = |why: String| WardenError::Validation(format!("template: {why}"));
     let mut used = BTreeSet::new();
@@ -318,9 +321,9 @@ fn check_template(template: &str, params: &BTreeMap<String, ParamSpec>) -> Resul
         })
         .sum::<usize>()
         + words.len().saturating_sub(1);
-    if longest > MAX_SSH_COMMAND_BYTES {
+    if longest > limit {
         return Err(bad(format!(
-            "the longest possible command is {longest} bytes; at most {MAX_SSH_COMMAND_BYTES}"
+            "the longest possible command is {longest} bytes; at most {limit}"
         )));
     }
     Ok(())
@@ -447,9 +450,10 @@ pub fn render(p: &Preset, name: &str, params: &BTreeMap<String, Value>) -> Resul
         .collect::<Vec<_>>()
         .join(" ");
     check_words(&command).map_err(|e| refuse(error_text(e)))?;
-    if command.len() > MAX_SSH_COMMAND_BYTES {
+    let limit = p.command_limit()?;
+    if command.len() > limit {
         return Err(refuse(format!(
-            "the command is {} bytes; the limit is {MAX_SSH_COMMAND_BYTES}",
+            "the command is {} bytes; the limit is {limit}",
             command.len()
         )));
     }
@@ -711,6 +715,45 @@ mod tests {
         );
         // An enum may pick the program: its values are fixed in the config.
         assert!(edited("sudo -n systemctl restart {unit}", "{unit} --version").is_none());
+    }
+
+    #[test]
+    fn max_command_bytes_controls_template_validation_and_rendering() {
+        let preset = |limit: usize| -> Preset {
+            toml::from_str(&format!(
+                r#"
+                name = "long"
+                type = "ssh"
+                description = "test"
+                approval = "prompt"
+                max_command_bytes = {limit}
+                [[commands]]
+                name = "print"
+                description = "Print a number"
+                template = "echo {} {{n}}"
+                params.n = {{ type = "int", min = 1, max = 10 }}
+            "#,
+                "x".repeat(1024)
+            ))
+            .unwrap()
+        };
+        let params = BTreeMap::from([("n".into(), Value::from(10))]);
+        let at = preset(1032);
+        validate_preset(&at).unwrap();
+        assert_eq!(render(&at, "print", &params).unwrap().command.len(), 1032);
+        let over = preset(1031);
+        assert!(
+            validate_preset(&over)
+                .unwrap_err()
+                .to_string()
+                .contains("1031")
+        );
+        assert!(
+            render(&over, "print", &params)
+                .unwrap_err()
+                .to_string()
+                .contains("1031")
+        );
     }
 
     #[test]

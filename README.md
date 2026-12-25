@@ -141,7 +141,7 @@ mcp-warden run github               # what the rewired entry runs: the server, w
 | `mcp-warden preset revoke <name>`          | End access to a preset now (next server start; `lock` for immediately) |
 | `mcp-warden lock [--reason …]`             | Kill switch: every MCP server, whatever config dir it was started on, refuses every call from its next one on (or send `/lock` to the Telegram bot) |
 | `mcp-warden approval telegram-test`        | Check the Telegram setup: token, chat, a test prompt you answer |
-| `mcp-warden approval telegram-confirm`     | Confirm `[approval.telegram]` in the desktop prompt; until then, and after any edit to it, Telegram is not used (`--without-desktop` on a headless Linux box: trust on first use) |
+| `mcp-warden approval telegram-confirm`     | Confirm `[approval.telegram]` via desktop or the opted-in Linux TUI; until then, and after any edit to it, Telegram is not used (`--without-desktop` on a headless Linux box: trust on first use) |
 | `mcp-warden unlock`                        | Remove the lock (this config dir's and the account-wide one) after a human approves it in the dialog / Telegram |
 | `mcp-warden scan`                          | Find plaintext keys in MCP client configs and `.env` files (never prints values) |
 | `mcp-warden import`                        | Move the keys `scan` found into the keychain and point the client at `mcp-warden run` |
@@ -155,6 +155,11 @@ mcp-warden run github               # what the rewired entry runs: the server, w
 | `mcp-warden doctor [--deep]` *(v0.3.0 for `--deep`)* | Diagnostic summary; `--deep` runs safe read-only HTTP probes per preset |
 | `mcp-warden web [--port N]` *(v0.3.0)*     | Local read-only web UI (binds 127.0.0.1 only)            |
 | `mcp-warden mcp`                           | Run the MCP server over stdio (consumed by the AI agent) |
+
+**Linux terminal confirmations (opt-in).** An administrator can enable
+[interactive CLI confirmations](docs/approval-transports.md#linux-terminal-confirmations)
+in `/etc/mcp-warden/approval.toml`. Only use this when you trust everyone who can
+run the CLI in a terminal. Agents with shell access can also answer prompts.
 
 ## MCP tools exposed
 
@@ -232,6 +237,7 @@ Compared with Keyward 0.1.1, Wundervault MCP server 2.1.0 and Janee 0.16.0, from
 - `mcp-warden lock` stops every running server at its next call; a server that has seen the lock stays locked until it restarts, and `unlock` needs a human to approve it. The lock is also written to your account's own config dir, found from the OS account rather than `HOME` / `XDG_CONFIG_HOME`, and every server honours it — so a server an agent starts on a config dir of its own (`MCP_WARDEN_CONFIG_DIR`) is stopped too.
 - Presets can cap and trim what `proxy_http` hands the agent (`max_response_bytes`, `response_fields`); a credential the upstream echoes back is always scrubbed.
 - `ssh_exec` defaults to `command_filter = "strict"`: shell syntax is refused whatever the preset's patterns allow, because sshd runs the command through the remote login shell. Set `command_filter = "passthrough"` (CLI: `preset add … --command-filter passthrough`) to send shell commands unchanged and ignore `allowed_commands`, for example when the server already enforces its own shell restrictions. Approval, audit, the kill switch, host-key verification and resource limits still apply; `ssh_run` keeps its typed checks. See the [passthrough example](docs/presets-cookbook.md#ssh--shell-passthrough) and [server-side restrictions](docs/ssh-hardening.md).
+- SSH commands default to 1024 UTF-8 bytes. Set [`max_command_bytes`](docs/presets-cookbook.md#ssh--command-length) on a preset or use `preset add … --max-command-bytes 65536` to change the limit for `ssh_exec` and `ssh_run`. A call requiring approval must still fit in the prompt.
 - Wrapped servers (`mcp-warden run`) only get keys stored for them (`server/<name>/<VAR>`), never a preset's secret. Their command is fixed in the config and found in the entry's own `path`, not the caller's `PATH`; they start with a cleared environment, and the program is part of what you confirm. The key is still visible to the process it is handed to.
 - Stdout is the MCP protocol channel; all logs go to stderr.
 

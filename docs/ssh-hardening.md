@@ -3,7 +3,8 @@
 By default (`command_filter = "strict"`), `mcp-warden` checks every
 `ssh_exec` command before it connects: the preset's
 anchored `allowed_commands` patterns, a per-word character filter that refuses
-shell syntax whatever the patterns say, and a 1024-byte limit. With named
+shell syntax whatever the patterns say, and a command length limit
+(`max_command_bytes`, 1024 bytes by default). With named
 commands (`ssh_run`, v0.6.0) the command line is fixed in the preset and the
 agent fills in typed values only; see the
 [cookbook](presets-cookbook.md#ssh--named-commands-v060). That is the first

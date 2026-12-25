@@ -663,13 +663,27 @@ fn preset_test_simulates_an_allowed_http_call() {
 }
 
 #[test]
+fn simulator_rejects_invalid_max_command_bytes_without_reading_a_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = include_str!("fixtures/ssh_preset.toml");
+    fs::write(
+        tmp.path().join("config.toml"),
+        format!("{config}\nmax_command_bytes = 65537"),
+    )
+    .unwrap();
+    simulate(tmp.path(), &["deploy-prod", "--command", "git pull"])
+        .failure()
+        .stdout(predicate::str::contains("max_command_bytes"));
+}
+
+#[test]
 fn passthrough_simulator_accepts_shell_commands_and_keeps_approval() {
     let tmp = tempfile::tempdir().unwrap();
     seed_simulator_presets(tmp.path());
     let path = tmp.path().join("config.toml");
     let raw = fs::read_to_string(&path).unwrap().replace(
         "description = \"deploy box\"",
-        "description = \"deploy box\"\ncommand_filter = \"passthrough\"",
+        "description = \"deploy box\"\ncommand_filter = \"passthrough\"\nmax_command_bytes = 2048",
     );
     fs::write(&path, raw).unwrap();
     cmd()
@@ -677,7 +691,12 @@ fn passthrough_simulator_accepts_shell_commands_and_keeps_approval() {
         .args(["preset", "list"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("command_filter=passthrough"));
+        .stdout(predicate::str::contains("command_filter=passthrough"))
+        .stdout(predicate::str::contains("max_command_bytes=2048"));
+    simulate(tmp.path(), &["deploy", "--command", &"x".repeat(2048)]).success();
+    simulate(tmp.path(), &["deploy", "--command", &"x".repeat(2049)])
+        .failure()
+        .stdout(predicate::str::contains("2048 bytes"));
     simulate(tmp.path(), &["deploy", "--command", "echo hello | cat"])
         .success()
         .stdout(predicate::str::contains(

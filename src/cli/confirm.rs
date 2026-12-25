@@ -6,13 +6,9 @@
 //! the prompt names that dir, and moving a config dir means confirming
 //! again (audit 2026-12, X8).
 //!
-//! The Telegram settings, which say who answers every prompt, are confirmed
-//! the same way, through the desktop prompt only (audit 2026-12, X2 (b)).
-//!
-//! The CLI cannot tell a human from an agent at the keyboard — an agent
-//! with a shell can pass `--confirm-auto` too — so every confirmation is a
-//! prompt in the dialog / notification / Telegram, like `mcp-warden unlock`,
-//! and never in the terminal, where an agent can type the answer.
+//! Telegram cannot confirm its own settings. Linux installations may
+//! explicitly trust an interactive terminal for confirmations. A terminal
+//! can be controlled by an agent, so this is disabled by default.
 
 use crate::executor::ActionExecutor;
 use mcp_warden_core::audit::sqlite_sink::LocalSqlite;
@@ -23,10 +19,7 @@ use mcp_warden_core::stamp::{self, Confirmation, Scope};
 use std::path::Path;
 use std::sync::Arc;
 
-/// An executor that asks through the configured approval transport — never
-/// the TUI, which answers to whoever holds the terminal, and Telegram only
-/// once its settings are confirmed — and records in the audit log, for
-/// confirmations made from the CLI.
+/// Ask via the selected confirmation transport and record the audit trail.
 pub fn executor(
     config_dir: &Path,
     account_dir: Option<&Path>,
@@ -38,9 +31,7 @@ pub fn executor(
     executor_with(config_dir, transports, store)
 }
 
-/// An executor for `approval telegram-confirm`: it asks through the desktop
-/// prompt only, never Telegram (the bot being confirmed must not confirm
-/// itself) and never the TUI.
+/// Confirm Telegram settings independently of the configured bot.
 pub fn telegram_executor(
     config_dir: &Path,
     account_dir: Option<&Path>,
@@ -399,7 +390,11 @@ fn describe(p: &Preset) -> String {
             )
         })
         .unwrap_or_default();
-    format!("{policy}, secret {secret} → {destination}{token_via}, allows {allows}{until}")
+    let limit = p
+        .max_command_bytes
+        .map(|max| format!(", command limit {max} bytes"))
+        .unwrap_or_default();
+    format!("{policy}, secret {secret} → {destination}{token_via}, allows {allows}{limit}{until}")
 }
 
 /// The prompt reads "confirm_preset → mcp-warden" / "confirm_server →
@@ -539,14 +534,16 @@ mod tests {
     }
 
     #[test]
-    fn passthrough_confirmation_describes_unrestricted_shell_commands() {
+    fn passthrough_confirmation_describes_shell_access_and_max_command_bytes() {
         let cfg: Config =
             toml::from_str(include_str!("../../tests/fixtures/ssh_preset.toml")).unwrap();
         let mut value = serde_json::to_value(&cfg.preset[0]).unwrap();
         value["command_filter"] = "passthrough".into();
+        value["max_command_bytes"] = 4096.into();
         let preset: Preset = serde_json::from_value(value).unwrap();
         let text = describe(&preset);
         assert!(text.contains("passthrough"), "{text}");
+        assert!(text.contains("4096 bytes"), "{text}");
         assert!(text.contains("any shell command"), "{text}");
         assert!(
             !text.contains("docker compose"),

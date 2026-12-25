@@ -11,6 +11,7 @@ pub mod osascript;
 pub mod powershell;
 pub mod telegram;
 pub mod tui;
+pub(crate) mod tui_policy;
 
 use chrono::{DateTime, Local, Timelike};
 use mcp_warden_core::approval::{ApprovalRequest, sanitise_for_prompt};

@@ -56,6 +56,9 @@ pub struct PresetSummary {
     /// SSH: `strict` or `passthrough` for commands sent to `ssh_exec`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command_filter: Option<String>,
+    /// SSH: maximum UTF-8 bytes in a command, including expanded parameters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_command_bytes: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, rmcp::schemars::JsonSchema)]
@@ -152,7 +155,7 @@ impl WardenServer {
     /// invoke. Returns name, description, type
     /// (http|ssh|postgres|mysql|redis), and approval policy
     /// (auto|prompt|deny); for SSH presets, also command_filter
-    /// (strict|passthrough) and their named commands with what each parameter accepts. Read-only; never returns secret values.
+    /// (strict|passthrough), max_command_bytes and their named commands with what each parameter accepts. Read-only; never returns secret values.
     /// Use `proxy_http` for HTTP actions, `ssh_run` for named commands, and
     /// `get_secret_for_env` only as a last resort when a child process must
     /// read a secret from its environment.
@@ -168,13 +171,20 @@ impl WardenServer {
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
         // Presets whose access window has ended are not offered at all.
         let now = self.executor.clock.now_utc();
-        let summaries = presets
+        let mut summaries = Vec::new();
+        for p in presets
             .into_iter()
             .filter(|p| p.expires_at.is_none_or(|at| at > now))
-            .map(|p| PresetSummary {
+        {
+            let ssh = p.preset_type == PresetType::Ssh;
+            summaries.push(PresetSummary {
                 commands: command_summaries(&p),
-                command_filter: (p.preset_type == PresetType::Ssh)
-                    .then(|| p.command_filter.as_str().to_string()),
+                command_filter: ssh.then(|| p.command_filter.as_str().to_string()),
+                max_command_bytes: if ssh {
+                    Some(p.command_limit().map_err(map_warden_err)?)
+                } else {
+                    None
+                },
                 name: p.name,
                 description: p.description,
                 kind: match p.preset_type {
@@ -188,8 +198,8 @@ impl WardenServer {
                 expires_at: p
                     .expires_at
                     .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
-            })
-            .collect();
+            });
+        }
         Ok(Json(ListPresetsResponse { presets: summaries }))
     }
 
@@ -272,6 +282,7 @@ impl WardenServer {
             port: None,
             secret: None,
             command_filter: Default::default(),
+            max_command_bytes: None,
             allowed_commands: vec![],
             timeout_seconds: None,
             known_hosts: None,
@@ -812,12 +823,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn passthrough_is_visible_in_preset_discovery() {
+    async fn passthrough_and_max_command_bytes_are_visible_in_preset_discovery() {
         let (mut server, _audit, _dir) = server_without_presets();
         let cfg: mcp_warden_core::config::Config =
             toml::from_str(include_str!("../../tests/fixtures/ssh_preset.toml")).unwrap();
         let mut value = serde_json::to_value(&cfg.preset[0]).unwrap();
         value["command_filter"] = "passthrough".into();
+        value["max_command_bytes"] = 4096.into();
         let preset: Preset = serde_json::from_value(value).unwrap();
         server.presets = Arc::new(mcp_warden_core::presets::frozen::FrozenSource::new(vec![
             preset,
@@ -825,6 +837,7 @@ mod tests {
         let response = server.list_presets().await.unwrap();
         let value = serde_json::to_value(&response.0).unwrap();
         assert_eq!(value["presets"][0]["command_filter"], "passthrough");
+        assert_eq!(value["presets"][0]["max_command_bytes"], 4096);
     }
 
     #[tokio::test]
@@ -1133,6 +1146,7 @@ mod tests {
 
         let preset = serde_json::to_value(PresetSummary {
             command_filter: None,
+            max_command_bytes: None,
             name: "gh".into(),
             description: "x".into(),
             kind: "http".into(),

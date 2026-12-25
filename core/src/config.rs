@@ -179,6 +179,10 @@ pub struct Preset {
     /// default from JSON so existing confirmation fingerprints stay valid.
     #[serde(default, skip_serializing_if = "CommandFilter::is_strict")]
     pub command_filter: CommandFilter,
+    /// SSH: UTF-8 bytes in an `ssh_exec` command or expanded `ssh_run` template.
+    /// Omit when unset to preserve existing confirmation fingerprints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_command_bytes: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<u64>,
     // SSH/SFTP additions (v0.2.0)
@@ -232,6 +236,20 @@ pub struct Preset {
 }
 
 impl Preset {
+    /// Shared by startup validation and callers such as `preset test` that
+    /// check a request without loading credentials or validating the full config.
+    pub fn command_limit(&self) -> Result<usize> {
+        use crate::limits::{DEFAULT_SSH_COMMAND_BYTES, MAX_SSH_COMMAND_BYTES};
+        let max = self.max_command_bytes.unwrap_or(DEFAULT_SSH_COMMAND_BYTES);
+        if !(1..=MAX_SSH_COMMAND_BYTES).contains(&max) {
+            return Err(WardenError::Validation(format!(
+                "preset '{}': max_command_bytes must be 1..={MAX_SSH_COMMAND_BYTES}, got {max}",
+                self.name
+            )));
+        }
+        Ok(max)
+    }
+
     /// Every keychain entry this preset reads: its auth's, or its `secret`.
     pub fn secret_names(&self) -> Vec<&str> {
         match &self.auth {
@@ -640,10 +658,13 @@ impl Config {
                 )));
             }
             if p.preset_type != PresetType::Ssh
-                && (!p.commands.is_empty() || p.expose_as_tools || p.max_output_bytes.is_some())
+                && (!p.commands.is_empty()
+                    || p.expose_as_tools
+                    || p.max_output_bytes.is_some()
+                    || p.max_command_bytes.is_some())
             {
                 return Err(WardenError::Validation(format!(
-                    "preset '{}': commands, expose_as_tools and max_output_bytes are for ssh \
+                    "preset '{}': commands, expose_as_tools, max_command_bytes and max_output_bytes are for ssh \
                      presets",
                     p.name
                 )));
@@ -1354,6 +1375,32 @@ mod tests {
     }
 
     #[test]
+    fn max_command_bytes_is_bounded_and_ssh_only() {
+        let kc = InMemoryKeychain::new();
+        kc.set("prod_ssh_key", Secret::new("k".into())).unwrap();
+        kc.set("gh_pat", Secret::new("k".into())).unwrap();
+        let ssh = include_str!("../../tests/fixtures/ssh_preset.toml");
+        let http = include_str!("../../tests/fixtures/valid_config.toml");
+        for (base, limit, valid) in [
+            (ssh, 1, true),
+            (ssh, 65536, true),
+            (ssh, 0, false),
+            (ssh, 65537, false),
+            (http, 1024, false),
+        ] {
+            let cfg: Config =
+                toml::from_str(&format!("{base}\nmax_command_bytes = {limit}")).unwrap();
+            let result = cfg.validate(&kc);
+            if valid {
+                result.unwrap();
+            } else {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains("max_command_bytes"), "{error}");
+            }
+        }
+    }
+
+    #[test]
     fn passthrough_is_only_supported_on_ssh_presets() {
         let cfg: Config = toml::from_str(
             r#"
@@ -1562,6 +1609,7 @@ mod tests {
                 port: None,
                 secret: None,
                 command_filter: Default::default(),
+                max_command_bytes: None,
                 allowed_commands: vec![],
                 timeout_seconds: None,
                 known_hosts: None,
@@ -1671,7 +1719,12 @@ mod tests {
         let cfg: Config =
             toml::from_str(include_str!("../../tests/fixtures/ssh_preset.toml")).unwrap();
         let json = serde_json::to_value(&cfg.preset[0]).unwrap();
-        for field in ["max_output_bytes", "expose_as_tools", "commands"] {
+        for field in [
+            "max_command_bytes",
+            "max_output_bytes",
+            "expose_as_tools",
+            "commands",
+        ] {
             assert!(json.get(field).is_none(), "{field}");
         }
     }

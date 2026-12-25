@@ -80,22 +80,58 @@ is refused without asking the fallback and audited as `failed`; the agent is
 told the prompt could not be shown. Errors fail closed; they never become
 approvals.
 
-### Confirmations never ask in the terminal
+### Linux terminal confirmations
 
 Some prompts come from the CLI and outlast the call: `preset confirm` (and
 the confirmation that follows when `preset add`, `preset add-query`, `preset
 grant` or `approval … auto --confirm-auto` leaves a preset `auto`), the
 first `run` of a wrapped server, replacing or removing a keychain entry that
 exists (`secret add` of a name already stored, `secret remove`, `server
-remove` of a server whose keys are stored), and `unlock`. They create
-lasting trust, change what a credential is, or lift the kill switch, so on
-every platform they ask only through the
-desktop prompt or a confirmed Telegram (`approval telegram-confirm` asks
-through the desktop prompt alone), never the TUI: the Linux terminal
-fallback is skipped (an unanswered prompt stays a timeout), and with
-`MCP_WARDEN_APPROVAL_TRANSPORT=tui` on Linux they refuse to ask at all —
-nothing is confirmed, and the lock stays. `doctor --deep --include-prompt`
-probes ask like tool calls.
+remove` of a server whose keys are stored), and `unlock`. By default only a desktop prompt or confirmed Telegram
+can approve these changes. A desktop or Telegram timeout never falls back to
+the TUI for a confirmation. Ordinary calls and `doctor --deep --include-prompt`
+continue to follow the call policy.
+
+**Linux opt-in for trusted operator terminals.** A process that can run
+the CLI with its own pseudo-terminal can also answer the prompt. This includes
+an agent with shell access. There is no second factor. Keep the default on
+shared installations or where the agent can run arbitrary commands. A safer
+container layout mounts this policy only in an operator environment with
+the same configuration directory and keychain access.
+
+1. In the Linux environment running the CLI, install this file as
+   `/etc/mcp-warden/approval.toml`. The directory and file must belong to
+   root. Use mode 0755 for the directory and 0644 for the file. Symlinks,
+   group or other write access and malformed policies are rejected. Keep
+   the file on a persistent, read-only mount if the container is recreated.
+
+   ```toml
+   [approval]
+   allow_tui_confirmation = true
+   ```
+
+2. Run the CLI with a terminal on both stdin and stderr, in the same
+   account and config directory as your Warden instance. For example:
+
+   ```sh
+   MCP_WARDEN_APPROVAL_TRANSPORT=tui mcp-warden preset confirm vm-central-read
+   ```
+
+   An editable user `config.toml`, `HOME` or a transport variable alone cannot
+   enable this policy. Confirmed Telegram settings still take precedence
+   for regular confirmations. The separate `approval telegram-confirm`
+   command may itself use the opted-in TUI without consulting the bot.
+   Do not combine the TUI with `--without-desktop`.
+
+3. Read the full request. Press A or Y to approve, D, N or Esc to deny.
+   Enter does not approve a confirmation. Enlarge a small terminal until
+   the full request fits. Timeout, terminal errors and noninteractive
+   input never grant approval. No prompt is relayed to another SSH shell.
+   Restart the MCP server after confirming changes to its frozen config.
+
+Set the flag to false or remove the file to disable future terminal
+confirmations. Existing stamps remain valid until their normal invalidation.
+macOS and Windows retain their native dialogs.
 
 A confirmation holds only in the config dir it was made in, and the prompt
 names that dir. The same preset or wrapped server in another config dir — a
@@ -206,7 +242,7 @@ mcp-warden approval telegram-confirm
 ```
 
 asks in the desktop prompt — the macOS or Windows dialog, the Linux
-notification; never Telegram itself, never the terminal — showing the chat
+notification, or the explicitly enabled Linux TUI above, never Telegram itself — showing the chat
 id, the keychain entry the token comes from and the config dir, and records
 the confirmation in the keychain (`stamp/telegram`) and in the audit log
 (`confirm_telegram`). Until then, and after any edit to the section (another

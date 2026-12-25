@@ -90,7 +90,8 @@ loudly, naming the preset and the command (invariant 10). The checks:
    must itself pass `check_words`. For `int`, `min` ≤ `max`.
 4. Command names are unique within the preset, and the tool names they would
    generate are unique across the config and fit the tool-name rules below.
-5. The template's longest possible expansion fits `MAX_SSH_COMMAND_BYTES`. A
+5. The template's longest possible expansion fits the preset's `max_command_bytes`
+   (1024 bytes by default, at most 65536). A
    value can't exceed its own limit (below), so this can be computed up front.
 
 The parsed commands are frozen with the rest of the presets; editing them takes

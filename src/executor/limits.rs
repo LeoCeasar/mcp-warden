@@ -4,6 +4,7 @@
 //! prompt, the audit log or an upstream.
 
 use super::policy::Request;
+use mcp_warden_core::config::Preset;
 use mcp_warden_core::error::{Result, WardenError};
 use serde_json::Value;
 
@@ -16,7 +17,7 @@ pub const MAX_HTTP_QUERY_BYTES: usize = 4096;
 /// `proxy_http` JSON body, serialised, in bytes.
 pub const MAX_HTTP_BODY_BYTES: usize = 1024 * 1024;
 pub use mcp_warden_core::limits::{
-    MAX_SSH_COMMAND_BYTES, MAX_SSH_OUTPUT_BYTES, MAX_SSH_RUN_PARAM_BYTES, MAX_SSH_RUN_PARAMS,
+    DEFAULT_SSH_COMMAND_BYTES, MAX_SSH_OUTPUT_BYTES, MAX_SSH_RUN_PARAM_BYTES, MAX_SSH_RUN_PARAMS,
 };
 /// Each of the `sftp_transfer` remote and local paths, in bytes.
 pub const MAX_SFTP_PATH_BYTES: usize = 1024;
@@ -43,7 +44,7 @@ pub const DEFAULT_DB_TIMEOUT_SECS: u64 = 30;
 
 /// Refuse a request with any field over its limit. The error names the field
 /// and the limit, never the input itself.
-pub fn check(req: &Request) -> Result<()> {
+pub fn check(preset: &Preset, req: &Request) -> Result<()> {
     match *req {
         Request::Http {
             path, query, body, ..
@@ -71,7 +72,7 @@ pub fn check(req: &Request) -> Result<()> {
         }
         Request::Ssh { command } => {
             let bytes = command.len();
-            at_most("ssh_exec command", bytes, MAX_SSH_COMMAND_BYTES, "bytes")?;
+            at_most("ssh_exec command", bytes, preset.command_limit()?, "bytes")?;
         }
         Request::SshRun { command, params } => {
             at_most("ssh_run command name", command.len(), 64, "bytes")?;
@@ -147,6 +148,12 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::collections::BTreeMap;
+
+    fn check(req: &Request) -> Result<()> {
+        let cfg: mcp_warden_core::config::Config =
+            toml::from_str(include_str!("../../tests/fixtures/ssh_preset.toml")).unwrap();
+        super::check(&cfg.preset[0], req)
+    }
 
     fn refused(req: Request) -> String {
         check(&req).unwrap_err().to_string()
@@ -224,7 +231,7 @@ mod tests {
 
     #[test]
     fn ssh_command_is_capped() {
-        let at = "a".repeat(MAX_SSH_COMMAND_BYTES);
+        let at = "a".repeat(DEFAULT_SSH_COMMAND_BYTES);
         check(&Request::Ssh { command: &at }).unwrap();
         let over = format!("{at}a");
         let err = refused(Request::Ssh { command: &over });
